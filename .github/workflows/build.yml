@@ -1,0 +1,62 @@
+name: build-ghostty
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  GHOSTTY_VERSION: 1.4.0
+  ZIG_VERSION: 0.17.0
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download source and Zig
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 -o ghostty.tar.gz \
+            "https://github.com/ghostty-org/ghostty/archive/refs/tags/v${GHOSTTY_VERSION}.tar.gz"
+          mkdir -p src
+          tar -xzf ghostty.tar.gz --strip-components=1 -C src
+
+          curl -fL --retry 3 -o zig.tar.xz \
+            "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          mkdir -p zig
+          tar -xJf zig.tar.xz --strip-components=1 -C zig
+          ./zig/zig version
+
+      - name: Build in Debian forky container
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/build" -w /build \
+            debian:forky bash -c '
+              set -euo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                ca-certificates git pkg-config \
+                libgtk-4-dev libgtk4-layer-shell-dev libadwaita-1-dev \
+                blueprint-compiler gettext libxml2-utils gcc-multilib
+              cd /build/src
+              /build/zig/zig build --prefix /build/out/usr \
+                -Doptimize=ReleaseFast -Dcpu=baseline
+            '
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          ls -la out/usr/bin
+          tar -czf "ghostty-${GHOSTTY_VERSION}-linux-x86_64.tar.gz" -C out usr
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghostty-linux-x86_64
+          path: ghostty-${{ env.GHOSTTY_VERSION }}-linux-x86_64.tar.gz
+          if-no-files-found: error
